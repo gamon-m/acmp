@@ -1,23 +1,11 @@
 <script lang="ts">
-  import {
-    Search,
-    Play,
-    Pencil,
-    Trash2,
-    EllipsisVertical,
-    Save,
-    Lock,
-  } from "@lucide/svelte";
-  import { onMount } from "svelte";
-  import { EventsOn, EventsOff } from "../../wailsjs/runtime/runtime";
-  import { Button } from "$lib/components/ui/button/index";
-  import { Input } from "$lib/components/ui/input/index";
-  import * as Card from "$lib/components/ui/card/index";
-  import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index";
-  import SortButton from "../components/SortButton.svelte";
+  import { onMount, tick } from "svelte";
+  import { GLYPHS } from "$lib/glyphs";
+  import { shellState, type Hint, type Page } from "$lib/tui.svelte";
+  import Shell from "../components/Shell.svelte";
   import AddProfileDialog from "../components/AddProfileDialog.svelte";
   import EditProfileDialog from "../components/EditProfileDialog.svelte";
-
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index";
   import {
     GetData,
     DeleteProfile,
@@ -34,14 +22,34 @@
     auto_created: boolean;
   }
 
+  type SortField = "name" | "category" | "modCount" | "active";
+
+  let { activeTab = $bindable<Page>("profiles") }: { activeTab?: Page } =
+    $props();
+
   let data = $state<any>(null);
   let searchQuery = $state("");
-  let selectedCategory = $state<string>("All");
-  let sortField = $state<"name" | "category" | "modCount" | "active">("name");
+  let selectedCategory = $state("All");
+  let sortField = $state<SortField>("name");
   let sortDirection = $state<"asc" | "desc">("asc");
-
   let profiles = $state<Profile[]>([]);
   let originalProfiles = $state<Profile[]>([]);
+  let selectedId = $state<number | null>(null);
+  let saving = $state(false);
+  let addDialogOpen = $state(false);
+  let editDialogOpen = $state(false);
+  let editingProfile = $state<Profile | null>(null);
+  let searchInput = $state<HTMLInputElement | null>(null);
+
+  const categories = ["All", "Cars", "Tracks"];
+  const hints: Hint[] = [
+    { keys: "↑↓", label: "move" },
+    { keys: "Space", label: "toggle" },
+    { keys: "S", label: "save", icon: GLYPHS.save },
+    { keys: "D", label: "discard", icon: GLYPHS.undo },
+    { keys: "N", label: "new profile", icon: GLYPHS.plus },
+    { keys: "/", label: "search", icon: GLYPHS.search },
+  ];
 
   let changedProfiles = $derived(
     profiles.filter((p) => {
@@ -50,15 +58,13 @@
     }),
   );
 
-  const categories = ["All", "Cars", "Tracks"];
-
-  const gridTable = "grid grid-cols-[4fr_120px_120px_180px]";
+  let filteredProfiles = $derived(getFilteredProfiles());
 
   async function loadProfiles() {
     try {
       const rawData = await GetData();
       data = rawData;
-      profiles = data.Profiles.map((p: any) => ({
+      profiles = (data.Profiles ?? []).map((p: any) => ({
         id: p.Id,
         name: p.Name,
         path: p.Path,
@@ -68,6 +74,7 @@
         auto_created: p.AutoCreated,
       }));
       originalProfiles = profiles.map((p) => ({ ...p }));
+      syncActiveCount();
     } catch (error) {
       console.error("Failed to load profiles:", error);
     }
@@ -114,7 +121,7 @@
     return result;
   }
 
-  function toggleSort(field: "name" | "category" | "modCount" | "active") {
+  function toggleSort(field: SortField) {
     if (sortField === field) {
       sortDirection = sortDirection === "asc" ? "desc" : "asc";
     } else {
@@ -123,8 +130,20 @@
     }
   }
 
+  function syncActiveCount() {
+    shellState.profileCount = profiles.length;
+    shellState.activeProfiles = profiles.filter((p) => p.active).length;
+  }
+
   function toggleActive(profile: Profile) {
     profile.active = !profile.active;
+    syncActiveCount();
+  }
+
+  function categoryGlyph(category: string) {
+    if (category === "Tracks") return GLYPHS.flag;
+    if (category === "Cars") return GLYPHS.car;
+    return GLYPHS.cubes;
   }
 
   async function deleteProfile(profile: Profile) {
@@ -135,15 +154,14 @@
     }
   }
 
-  let editDialogOpen = $state(false);
-  let editingProfile = $state<Profile | null>(null);
-
   function editProfile(profile: Profile) {
     editingProfile = profile;
     editDialogOpen = true;
   }
 
   async function handleSave() {
+    if (changedProfiles.length === 0 || saving) return;
+
     const profileToSave = changedProfiles.map((p) => ({
       Id: p.id,
       Name: p.name,
@@ -153,23 +171,109 @@
       AutoCreated: p.auto_created,
     }));
 
+    saving = true;
     try {
       await UpdateProfiles(profileToSave);
     } catch (error) {
       console.error("Failed to update profiles:", error);
+    } finally {
+      saving = false;
     }
   }
 
-  onMount(() => {
-    loadProfiles();
+  function discardChanges() {
+    if (changedProfiles.length === 0) return;
+    profiles = originalProfiles.map((p) => ({ ...p }));
+    syncActiveCount();
+  }
 
-    EventsOn("data-updated", async () => {
-      await loadProfiles();
-    });
+  async function revealSelected() {
+    await tick();
+    if (selectedId !== null) {
+      document
+        .getElementById(`profile-row-${selectedId}`)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }
 
-    return () => {
-      EventsOff("data-updated");
-    };
+  function isTypingTarget(target: EventTarget | null) {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      target.isContentEditable
+    );
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (addDialogOpen || editDialogOpen) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (isTypingTarget(event.target)) {
+      if (event.key === "Escape" && event.target === searchInput) {
+        searchQuery = "";
+        searchInput?.blur();
+      }
+      return;
+    }
+
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest('[role="menu"]')
+    ) {
+      return;
+    }
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const list = filteredProfiles;
+      if (list.length === 0) return;
+      event.preventDefault();
+      const index = list.findIndex((p) => p.id === selectedId);
+      let nextIndex: number;
+      if (index === -1) {
+        nextIndex = event.key === "ArrowDown" ? 0 : list.length - 1;
+      } else {
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        nextIndex = Math.min(list.length - 1, Math.max(0, index + delta));
+      }
+      selectedId = list[nextIndex].id;
+      void revealSelected();
+    } else if (event.key === " ") {
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("button, a")) return;
+      event.preventDefault();
+      const selected = profiles.find((p) => p.id === selectedId);
+      if (selected) toggleActive(selected);
+    } else if (event.key === "s" || event.key === "S") {
+      event.preventDefault();
+      void handleSave();
+    } else if (event.key === "d" || event.key === "D") {
+      event.preventDefault();
+      discardChanges();
+    } else if (event.key === "n" || event.key === "N") {
+      event.preventDefault();
+      addDialogOpen = true;
+    } else if (event.key === "/") {
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+    }
+  }
+
+  $effect(() => {
+    shellState.dataVersion;
+    void loadProfiles();
+  });
+
+  $effect(() => {
+    const list = filteredProfiles;
+    if (list.length === 0) {
+      selectedId = null;
+    } else if (selectedId === null || !list.some((p) => p.id === selectedId)) {
+      selectedId = list[0].id;
+    }
   });
 
   $effect(() => {
@@ -177,196 +281,379 @@
       editingProfile = null;
     }
   });
+
+  onMount(() => {
+    window.addEventListener("keydown", handleKeydown);
+    return () => window.removeEventListener("keydown", handleKeydown);
+  });
 </script>
 
-<!-- Main content -->
-<div class="p-6 mx-50">
-  <!-- Title and menus -->
-  <div class="flex items-center justify-between mb-6 gap-4">
-    <div class="flex items-center gap-4">
-      <!-- Search bar -->
-      <div class="relative">
-        <Search
-          class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground"
-        />
-        <Input
-          type="text"
-          placeholder="Search profiles..."
-          class="pl-10 min-w-64 h-8"
-          bind:value={searchQuery}
-        />
-      </div>
+{#snippet colHeader(label: string, field: SortField)}
+  <button type="button" class="tui-col-btn" onclick={() => toggleSort(field)}>
+    {label}
+    {#if sortField === field}
+      <span class="tui-sort-mark">{sortDirection === "asc" ? "↑" : "↓"}</span>
+    {/if}
+  </button>
+{/snippet}
 
-      <!-- Category toggle -->
-      <div
-        class="flex items-center bg-secondary rounded-md p-0.5 border border-input h-8"
-      >
-        {#each categories as category}
-          <Button
-            variant={selectedCategory === category ? "default" : "ghost"}
+<Shell bind:activeTab {hints}>
+  {#snippet actions()}
+    <div class="tui-search">
+      <span class="glyph">{GLYPHS.search}</span>
+      <input
+        bind:this={searchInput}
+        bind:value={searchQuery}
+        type="text"
+        placeholder="search profiles..."
+        aria-label="Search profiles"
+      />
+    </div>
+    <button
+      type="button"
+      class="tui-btn"
+      onclick={() => (addDialogOpen = true)}
+    >
+      <span class="glyph">{GLYPHS.plus}</span> New profile
+    </button>
+    <button
+      type="button"
+      class="tui-btn tui-discard"
+      disabled={changedProfiles.length === 0}
+      onclick={discardChanges}
+    >
+      <span class="glyph">{GLYPHS.undo}</span> Discard
+    </button>
+    <button
+      type="button"
+      class="tui-btn-primary"
+      disabled={changedProfiles.length === 0 || saving}
+      onclick={handleSave}
+    >
+      <span class="glyph">{GLYPHS.save}</span> Save changes
+    </button>
+  {/snippet}
+
+  <div class="tui-window">
+    <div class="tui-whead">
+      <div><span class="glyph">{GLYPHS.folder}</span>Profiles</div>
+      <span>
+        {filteredProfiles.length}
+        {filteredProfiles.length === 1 ? "profile" : "profiles"}
+      </span>
+    </div>
+
+    <div class="tui-prompt">
+      <div class="tui-prompt-text">
+        <b>&gt;</b>Switch a set of mods on or off, then save. Assetto Corsa
+        picks up the change.
+      </div>
+      <div class="filter" aria-label="Filter by category">
+        {#each categories as category (category)}
+          <button
+            type="button"
+            class="tui-chip"
+            class:on={selectedCategory === category}
+            aria-pressed={selectedCategory === category}
             onclick={() => (selectedCategory = category)}
-            class="px-3 text-xs"
           >
-            {category === "All" ? "All" : category}
-          </Button>
+            {category}
+          </button>
         {/each}
       </div>
     </div>
 
-    <!-- Add profile button -->
-    <div>
-      <AddProfileDialog />
-    </div>
-  </div>
-
-  <!-- Edit profile dialog -->
-  <EditProfileDialog
-    bind:open={editDialogOpen}
-    profileId={String(editingProfile?.id) || ""}
-    initialProfileName={editingProfile?.name}
-    initialCategory={editingProfile?.category}
-    preselectedMods={new Set(getModsInProfile(editingProfile?.id || -1))}
-  />
-
-  <!-- Main table -->
-  <div class="flex flex-col max-h-[calc(100vh-200px)]">
-    <!-- Sort table - fixed header -->
-    <div
-      class="{gridTable} gap-6 items-center px-5 pb-4 text-xs font-medium text-muted-foreground border-b border-border shrink-0"
-    >
-      <!-- Profile name sort -->
-      <div class="flex items-center">
-        <SortButton
-          displayName="PROFILE NAME"
-          catName="name"
-          {toggleSort}
-          {sortField}
-          {sortDirection}
-          center={false}
-        ></SortButton>
-      </div>
-
-      <!-- Category sort -->
-      <SortButton
-        displayName="&ensp;CATEGORY"
-        catName="category"
-        {toggleSort}
-        {sortField}
-        {sortDirection}
-      ></SortButton>
-
-      <!-- Mod count sort -->
-      <SortButton
-        displayName="&ensp;MOD COUNT"
-        catName="modCount"
-        {toggleSort}
-        {sortField}
-        {sortDirection}
-      ></SortButton>
-
-      <!-- Active sort -->
-      <SortButton
-        displayName="&ensp;ACTIVE"
-        catName="active"
-        {toggleSort}
-        {sortField}
-        {sortDirection}
-      ></SortButton>
+    <div class="cols">
+      <span></span>
+      {@render colHeader("Profile", "name")}
+      {@render colHeader("Category", "category")}
+      {@render colHeader("Mods", "modCount")}
+      {@render colHeader("Active", "active")}
+      <span></span>
     </div>
 
-    <!-- Profile list - scrollable content -->
-    <div class="overflow-y-auto space-y-2">
-      {#each getFilteredProfiles() as profile (profile.id)}
-        <Card.Root
-          class="bg-input/30 transition-colors border-l-6 hover:bg-accent/50 data-[active=true]:bg-muted data-[active=true]:hover:bg-accent data-[active=true]:border-primary"
-          data-active={profile.active ? "true" : "false"}
+    <div class="rows tui-scroll" role="list" aria-label="Profiles">
+      {#each filteredProfiles as profile (profile.id)}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          id={`profile-row-${profile.id}`}
+          class="row"
+          class:active={profile.active}
+          class:selected={selectedId === profile.id}
+          role="listitem"
+          onclick={() => (selectedId = profile.id)}
+          onkeydown={(event) => {
+            if (event.target === event.currentTarget && event.key === "Enter") {
+              selectedId = profile.id;
+            }
+          }}
         >
-          <Card.Content class="{gridTable} gap-6 items-center">
-            <!-- Profile name -->
-            <div class="border-r border-border pr-4 flex items-center gap-2">
-              <p class="text-sm">{profile.name}</p>
-              {#if profile.auto_created}
-                <div
-                  class="flex items-center gap-1 text-xs text-muted-foreground bg-secondary px-2 py-0.5 rounded"
+          <span class="ptr" aria-hidden="true">{GLYPHS.chevron}</span>
+          <div class="pcell">
+            <div class="name">{profile.name}</div>
+            <div class="path">{profile.path}</div>
+          </div>
+          <span class="cat">
+            <span class="glyph">{categoryGlyph(profile.category)}</span>
+            {profile.category}
+          </span>
+          <span class="mods">
+            <span class="glyph">{GLYPHS.cubes}</span>
+            {profile.modCount} {profile.modCount === 1 ? "mod" : "mods"}
+          </span>
+          <button
+            type="button"
+            class="toggle"
+            role="switch"
+            aria-checked={profile.active}
+            aria-label={`Toggle ${profile.name}`}
+            onclick={(event) => {
+              event.stopPropagation();
+              selectedId = profile.id;
+              toggleActive(profile);
+            }}
+          >
+            <span class="box"><span class="knob"></span></span>
+          </button>
+          <div class="more-cell">
+            {#if profile.auto_created}
+              <span
+                class="more-lock glyph"
+                role="img"
+                aria-label="Auto-created profile"
+                title="Auto-created profile">{GLYPHS.lock}</span
+              >
+            {:else}
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger
+                  class="more-btn"
+                  aria-label={`Actions for ${profile.name}`}
                 >
-                  <Lock class="w-3 h-3" />
-                  Auto
-                </div>
-              {/if}
-            </div>
-
-            <!-- Category -->
-            <div class="border-r border-border pr-4 text-center">
-              <p class="text-sm">{profile.category}</p>
-            </div>
-
-            <!-- Mod count -->
-            <div class="border-r border-border pr-4 text-center">
-              <p class="text-sm">{profile.modCount} mods</p>
-            </div>
-
-            <!-- Active button and dropdown menu -->
-            <div class="flex items-center">
-              <div class="flex flex-1 justify-center px-2">
-                <Button
-                  variant={profile.active ? "default" : "outline"}
-                  size="sm"
-                  onclick={() => toggleActive(profile)}
-                  class="min-w-30 cursor-pointer h-8"
-                >
-                  <Play class="w-5 mr-1" />
-                  {profile.active ? "Active" : "Activate"}
-                </Button>
-              </div>
-
-              <!-- Dropdown menu -->
-              <div class="flex flex-1 justify-center">
-                {#if profile.auto_created}
-                  <div class="h-8 w-8"></div>
-                {:else}
-                  <DropdownMenu.Root>
-                    <DropdownMenu.Trigger>
-                      <Button variant="ghost" size="sm" class="h-8 w-8">
-                        <EllipsisVertical class="size-4" />
-                      </Button>
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Content>
-                      <DropdownMenu.Item onclick={() => editProfile(profile)}>
-                        <Pencil class="size-4 mr-2" />
-                        Edit
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Separator />
-                      <DropdownMenu.Item
-                        class="text-destructive focus:text-destructive"
-                        onclick={() => deleteProfile(profile)}
-                      >
-                        <Trash2 class="size-4 mr-2" />
-                        Delete
-                      </DropdownMenu.Item>
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Root>
-                {/if}
-              </div>
-            </div>
-          </Card.Content>
-        </Card.Root>
+                  <span class="glyph">{GLYPHS.more}</span>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="end">
+                  <DropdownMenu.Item onclick={() => editProfile(profile)}>
+                    <span class="glyph">{GLYPHS.edit}</span>
+                    Edit
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Separator />
+                  <DropdownMenu.Item
+                    variant="destructive"
+                    onclick={() => deleteProfile(profile)}
+                  >
+                    <span class="glyph">{GLYPHS.trash}</span>
+                    Delete
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="empty">
+          <span class="glyph">{GLYPHS.folder}</span>
+          No profiles match.
+        </div>
       {/each}
     </div>
   </div>
-</div>
 
-{#if changedProfiles.length > 0}
-  <div
-    class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-primary border border-border rounded-lg shadow-lg"
-  >
-    <Button
-      onclick={handleSave}
-      variant="default"
-      size="sm"
-      class="cursor-pointer"
-    >
-      <Save class="w-4 h-4 mr-2" />
-      Save Changes
-    </Button>
-  </div>
-{/if}
+  <AddProfileDialog bind:open={addDialogOpen} />
+  <EditProfileDialog
+    bind:open={editDialogOpen}
+    profileId={editingProfile ? String(editingProfile.id) : ""}
+    initialProfileName={editingProfile?.name ?? ""}
+    initialCategory={editingProfile?.category ?? "Cars"}
+    preselectedMods={new Set(getModsInProfile(editingProfile?.id ?? -1))}
+  />
+</Shell>
+
+<style>
+  .filter {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .cols,
+  .row {
+    display: grid;
+    grid-template-columns: 16px 1fr 116px 112px 76px 30px;
+    align-items: center;
+    column-gap: 12px;
+  }
+
+  .cols {
+    flex: none;
+    height: 29px;
+    padding: 0 45px 0 12px;
+    border-bottom: 1px solid var(--line2);
+    color: #929da5;
+    font-size: 12.5px;
+    font-weight: 400;
+  }
+
+  .rows {
+    flex: 1;
+    min-height: 0;
+    overflow-y: scroll;
+    overflow-x: hidden;
+  }
+
+  .row {
+    height: 56px;
+    padding: 0 34px 0 12px;
+    border-bottom: 1px solid #1a2228;
+    background: transparent;
+  }
+
+  .row.selected {
+    background: #0d1216;
+    box-shadow: inset 0 0 0 1px #39454d;
+  }
+
+  .ptr {
+    color: var(--red-hi);
+    font-size: 11px;
+    visibility: hidden;
+  }
+
+  .pcell {
+    min-width: 0;
+  }
+
+  .name {
+    height: 22px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    color: #8e99a1;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .path {
+    display: block;
+    min-height: 15px;
+    margin-top: 3px;
+    overflow: hidden;
+    color: #5f6b73;
+    font-size: 12px;
+    line-height: 1.25;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .cat,
+  .mods {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: #76828a;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .cat .glyph,
+  .mods .glyph {
+    font-size: 12.5px;
+    color: #66727a;
+  }
+
+  .toggle {
+    width: 56px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    background: transparent;
+  }
+
+  .box {
+    position: relative;
+    display: block;
+    width: 44px;
+    height: 20px;
+    background: #0a0e11;
+    border: 1px solid #3b464e;
+  }
+
+  .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    display: block;
+    width: 14px;
+    height: 14px;
+    background: #66727b;
+  }
+
+  .more-cell {
+    display: grid;
+    place-items: center;
+  }
+
+  .row.active {
+    background: #171011;
+    border-bottom-color: #2a1c1d;
+  }
+
+  .row.active.selected {
+    background: #171011;
+    box-shadow: inset 0 0 0 1px #5a3a3b;
+  }
+
+  .row.active .ptr {
+    visibility: visible;
+  }
+
+  .row.active .name {
+    color: #f3f4f0;
+  }
+
+  .row.active .path {
+    color: #a2acb3;
+  }
+
+  .row.active .cat,
+  .row.active .mods {
+    color: #c9d1d6;
+  }
+
+  .row.active .cat .glyph,
+  .row.active .mods .glyph {
+    color: var(--red-hi);
+  }
+
+  .row.active .box {
+    background: var(--red);
+    border-color: #f1685e;
+  }
+
+  .row.active .knob {
+    left: 26px;
+    background: #fff5ee;
+  }
+
+  .row.active :global(.more-btn),
+  .row.active .more-lock {
+    color: #a7b0b6;
+  }
+
+  .empty {
+    height: 56px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #76828a;
+    font-size: 13.5px;
+  }
+
+  .empty .glyph {
+    color: #66727a;
+  }
+</style>

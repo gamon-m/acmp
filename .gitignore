@@ -6,3 +6,7 @@ frontend/dist
 *.vscode
 /test
 *PLAN.md
+.impeccable
+.opencode
+PRODUCT.md
+REFERENCES*.md

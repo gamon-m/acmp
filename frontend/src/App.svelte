@@ -1,22 +1,46 @@
 <script lang="ts">
-  import Navigation from "./components/Navigation.svelte";
+  import { onMount } from "svelte";
+  import { EventsOn, EventsOff } from "../wailsjs/runtime/runtime";
+  import { GetData } from "../wailsjs/go/Main/App";
+  import { shellState, type Page } from "$lib/tui.svelte";
   import ProfilesPage from "./pages/ProfilesPage.svelte";
   import ModsPage from "./pages/ModsPage.svelte";
   import SettingsPage from "./pages/SettingsPage.svelte";
 
-  type Page = "profiles" | "mods";
+  let activeTab = $state<Page>("profiles");
 
-  let activeTab: Page = "profiles";
+  async function refreshCounts() {
+    try {
+      const data = await GetData();
+      const profiles = data.Profiles ?? [];
+      shellState.profileCount = profiles.length;
+      shellState.activeProfiles = profiles.filter((p) => p.Active).length;
+    } catch (error) {
+      console.error("Failed to load counts:", error);
+    }
+  }
+
+  $effect(() => {
+    activeTab;
+    refreshCounts();
+  });
+
+  onMount(() => {
+    EventsOn("data-updated", async () => {
+      await refreshCounts();
+      shellState.dataVersion += 1;
+    });
+
+    return () => {
+      EventsOff("data-updated");
+    };
+  });
 </script>
 
-<main class="min-h-screen bg-background">
-  <Navigation bind:activeTab />
-
-  {#if activeTab === "profiles"}
-    <ProfilesPage />
-  {:else if activeTab === "mods"}
-    <ModsPage />
-  {:else if activeTab === "settings"}
-    <SettingsPage />
-  {/if}
-</main>
+{#if activeTab === "profiles"}
+  <ProfilesPage bind:activeTab />
+{:else if activeTab === "mods"}
+  <ModsPage bind:activeTab />
+{:else}
+  <SettingsPage bind:activeTab />
+{/if}

@@ -1,16 +1,9 @@
 <script lang="ts">
-  import { Search, Plus } from "@lucide/svelte";
-  import { Button } from "$lib/components/ui/button/index";
-  import { Input } from "$lib/components/ui/input/index";
-  import * as Table from "$lib/components/ui/table/index";
-  import SortButton from "../components/SortButton.svelte";
-  import { GetData } from "../../wailsjs/go/Main/App";
-
-  let searchQuery = $state("");
-  let selectedCategory = $state<string>("All");
-  let sortField = $state<"name" | "category" | "active">("name");
-  let sortDirection = $state<"asc" | "desc">("asc");
-  const categories = ["All", "Cars", "Tracks"];
+  import { onMount, tick } from "svelte";
+  import { GLYPHS } from "$lib/glyphs";
+  import { shellState, type Hint, type Page } from "$lib/tui.svelte";
+  import Shell from "../components/Shell.svelte";
+  import { GetData, RefreshData } from "../../wailsjs/go/Main/App";
 
   interface Mod {
     dir: string;
@@ -21,19 +14,30 @@
     lastModified: string;
   }
 
-  let mods = $state<Mod[]>([]);
+  type SortField = "name" | "category" | "active";
 
-  function toggleSort(field: "name" | "category" | "active") {
-    if (sortField === field) {
-      sortDirection = sortDirection === "asc" ? "desc" : "asc";
-    } else {
-      sortField = field;
-      sortDirection = "asc";
-    }
-  }
+  let { activeTab = $bindable<Page>("mods") }: { activeTab?: Page } = $props();
+
+  let searchQuery = $state("");
+  let selectedCategory = $state("All");
+  let sortField = $state<SortField>("name");
+  let sortDirection = $state<"asc" | "desc">("asc");
+  let mods = $state<Mod[]>([]);
+  let selectedDir = $state<string | null>(null);
+  let refreshing = $state(false);
+  let searchInput = $state<HTMLInputElement | null>(null);
+
+  const categories = ["All", "Cars", "Tracks"];
+  const hints: Hint[] = [
+    { keys: "↑↓", label: "move" },
+    { keys: "/", label: "search", icon: GLYPHS.search },
+    { keys: "R", label: "refresh", icon: GLYPHS.refresh },
+  ];
+
+  let filteredMods = $derived(getFilteredMods());
 
   function getFilteredMods() {
-    let result = mods.filter((m) => {
+    const result = mods.filter((m) => {
       const matchesSearch = m.name
         .toLowerCase()
         .includes(searchQuery.toLowerCase());
@@ -47,11 +51,9 @@
       let comparison = 0;
       if (sortField === "name") {
         comparison = a.name.localeCompare(b.name);
-      }
-      if (sortField === "category") {
+      } else if (sortField === "category") {
         comparison = a.category.localeCompare(b.category);
-      }
-      if (sortField === "active") {
+      } else if (sortField === "active") {
         comparison = a.active === b.active ? 0 : a.active ? -1 : 1;
       }
       return sortDirection === "asc" ? comparison : -comparison;
@@ -60,10 +62,26 @@
     return result;
   }
 
+  function toggleSort(field: SortField) {
+    if (sortField === field) {
+      sortDirection = sortDirection === "asc" ? "desc" : "asc";
+    } else {
+      sortField = field;
+      sortDirection = "asc";
+    }
+  }
+
+  function categoryGlyph(category: string) {
+    const value = category.toLowerCase();
+    if (value === "tracks") return GLYPHS.flag;
+    if (value === "cars") return GLYPHS.car;
+    return GLYPHS.cubes;
+  }
+
   async function loadMods() {
     try {
       const data = await GetData();
-      mods = data.Mods.map((m) => ({
+      mods = (data.Mods ?? []).map((m) => ({
         dir: m.Dir,
         name: m.Name,
         category: m.Category,
@@ -73,120 +91,342 @@
       }));
     } catch (error) {
       console.error("Failed to load mods:", error);
-      alert("Failed to load mods. Please try again.");
+    }
+  }
+
+  async function refreshMods() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      await RefreshData();
+    } catch (error) {
+      console.error("Failed to refresh mods:", error);
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  async function revealSelected() {
+    await tick();
+    if (selectedDir !== null) {
+      document
+        .getElementById(`mod-row-${selectedDir}`)
+        ?.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function isTypingTarget(target: EventTarget | null) {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      target.isContentEditable
+    );
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (isTypingTarget(event.target)) {
+      if (event.key === "Escape" && event.target === searchInput) {
+        searchQuery = "";
+        searchInput?.blur();
+      }
+      return;
+    }
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const list = filteredMods;
+      if (list.length === 0) return;
+      event.preventDefault();
+      const index = list.findIndex((m) => m.dir === selectedDir);
+      let nextIndex: number;
+      if (index === -1) {
+        nextIndex = event.key === "ArrowDown" ? 0 : list.length - 1;
+      } else {
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        nextIndex = Math.min(list.length - 1, Math.max(0, index + delta));
+      }
+      selectedDir = list[nextIndex].dir;
+      void revealSelected();
+    } else if (event.key === "/") {
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+    } else if (event.key === "r" || event.key === "R") {
+      event.preventDefault();
+      void refreshMods();
     }
   }
 
   $effect(() => {
-    loadMods();
+    shellState.dataVersion;
+    void loadMods();
+  });
+
+  $effect(() => {
+    const list = filteredMods;
+    if (list.length === 0) {
+      selectedDir = null;
+    } else if (
+      selectedDir === null ||
+      !list.some((m) => m.dir === selectedDir)
+    ) {
+      selectedDir = list[0].dir;
+    }
+  });
+
+  onMount(() => {
+    window.addEventListener("keydown", handleKeydown);
+    return () => window.removeEventListener("keydown", handleKeydown);
   });
 </script>
 
-<div class="p-6 mx-50">
-  <div class="flex items-center justify-between mb-6 gap-4">
-    <div class="flex items-center gap-4">
-      <!-- Search bar -->
-      <div class="relative">
-        <Search
-          class="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground"
-        />
-        <Input
-          type="text"
-          placeholder="Search mods..."
-          class="pl-10 min-w-64 h-8"
-          bind:value={searchQuery}
-        />
-      </div>
+{#snippet colHeader(label: string, field: SortField)}
+  <button type="button" class="tui-col-btn" onclick={() => toggleSort(field)}>
+    {label}
+    {#if sortField === field}
+      <span class="tui-sort-mark">{sortDirection === "asc" ? "↑" : "↓"}</span>
+    {/if}
+  </button>
+{/snippet}
 
-      <!-- Category toggle -->
-      <div
-        class="flex items-center bg-secondary rounded-md p-0.5 border border-input h-8"
-      >
-        {#each categories as category}
-          <Button
-            variant={selectedCategory === category ? "default" : "ghost"}
-            onclick={() => (selectedCategory = category)}
-            class="px-3 text-xs"
-          >
-            {category === "All" ? "All" : category}
-          </Button>
-        {/each}
-      </div>
+<Shell bind:activeTab {hints}>
+  {#snippet actions()}
+    <div class="tui-search">
+      <span class="glyph">{GLYPHS.search}</span>
+      <input
+        bind:this={searchInput}
+        bind:value={searchQuery}
+        type="text"
+        placeholder="search mods..."
+        aria-label="Search mods"
+      />
     </div>
-
-    <!-- Add mod button -->
-    <div>
-      <Button class="h-8 min-w-30">
-        <Plus class="size-4 mr-2" />
-        Add Mod
-      </Button>
+    <div class="category-filter" aria-label="Filter by category">
+      {#each categories as category (category)}
+        <button
+          type="button"
+          class="tui-chip"
+          class:on={selectedCategory === category}
+          aria-pressed={selectedCategory === category}
+          onclick={() => (selectedCategory = category)}
+        >
+          {category}
+        </button>
+      {/each}
     </div>
-  </div>
-
-  <!-- Table -->
-  <div class="bg-input/30">
-    <!-- Header Table (non-scrollable) -->
-    <div class="bg-background">
-      <Table.Root>
-        <Table.Header>
-          <Table.Row class="hover:bg-transparent">
-            <Table.Head class="w-[60%]">
-              <SortButton
-                displayName="MOD NAME"
-                catName="name"
-                {toggleSort}
-                {sortField}
-                {sortDirection}
-              ></SortButton>
-            </Table.Head>
-            <Table.Head class="w-[20%]">
-              <div class="flex justify-center">
-                <SortButton
-                  displayName="CATEGORY"
-                  catName="category"
-                  {toggleSort}
-                  {sortField}
-                  {sortDirection}
-                ></SortButton>
-              </div>
-            </Table.Head>
-            <Table.Head class="w-[20%]">
-              <div class="flex justify-center">
-                <SortButton
-                  displayName="ACTIVE"
-                  catName="active"
-                  {toggleSort}
-                  {sortField}
-                  {sortDirection}
-                ></SortButton>
-              </div>
-            </Table.Head>
-          </Table.Row>
-        </Table.Header>
-      </Table.Root>
-    </div>
-
-    <!-- Scrollable Body Table -->
-    <div
-      class="max-h-[calc(100vh-280px)] overflow-y-auto border border-input border-t-0"
+    <button
+      type="button"
+      class="tui-btn"
+      disabled={refreshing}
+      onclick={refreshMods}
     >
-      <Table.Root>
-        <Table.Body>
-          {#each getFilteredMods() as mod}
-            <Table.Row
-              class="border-l-4! {mod.active ? ' border-l-primary' : ''} "
-            >
-              <Table.Cell class="w-[60%] border-r">{mod.name}</Table.Cell>
-              <Table.Cell class="w-[20%] border-r text-center"
-                >{mod.category}</Table.Cell
-              >
-              <Table.Cell class="w-[20%] text-center"
-                >{mod.active ? "Active" : "Inactive"}</Table.Cell
-              >
-            </Table.Row>
-          {/each}
-        </Table.Body>
-      </Table.Root>
+      <span class="glyph">{GLYPHS.refresh}</span> Refresh
+    </button>
+  {/snippet}
+
+  <div class="tui-window">
+    <div class="tui-whead">
+      <div><span class="glyph">{GLYPHS.cubes}</span>Mods</div>
+      <span>{filteredMods.length} {filteredMods.length === 1 ? "mod" : "mods"}</span>
+    </div>
+
+    <div class="tui-prompt">
+      <div class="tui-prompt-text">
+        <b>&gt;</b>Every mod found in your mods folder. Active mods are linked
+        into Assetto Corsa.
+      </div>
+    </div>
+
+    <div class="cols">
+      <span></span>
+      {@render colHeader("Mod", "name")}
+      {@render colHeader("Category", "category")}
+      {@render colHeader("Active", "active")}
+    </div>
+
+    <div class="rows tui-scroll">
+      {#each filteredMods as mod (mod.dir)}
+        <button
+          type="button"
+          id={`mod-row-${mod.dir}`}
+          class="row"
+          class:active={mod.active}
+          class:selected={selectedDir === mod.dir}
+          onclick={() => (selectedDir = mod.dir)}
+        >
+          <span class="ptr" aria-hidden="true">{GLYPHS.chevron}</span>
+          <span class="pcell">
+            <span class="name">{mod.name}</span>
+            <span class="path">{mod.dir}</span>
+          </span>
+          <span class="cat">
+            <span class="glyph">{categoryGlyph(mod.category)}</span>
+            {mod.category}
+          </span>
+          <span class="status">{mod.active ? "Active" : "Inactive"}</span>
+        </button>
+      {:else}
+        <div class="empty">
+          <span class="glyph">{GLYPHS.cubes}</span>
+          No mods match.
+        </div>
+      {/each}
     </div>
   </div>
-</div>
+</Shell>
+
+<style>
+  .category-filter {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .cols,
+  .row {
+    display: grid;
+    grid-template-columns: 16px 1fr 116px 96px;
+    align-items: center;
+    column-gap: 12px;
+  }
+
+  .cols {
+    flex: none;
+    height: 29px;
+    padding: 0 45px 0 12px;
+    border-bottom: 1px solid var(--line2);
+    color: #929da5;
+    font-size: 12.5px;
+    font-weight: 400;
+  }
+
+  .rows {
+    flex: 1;
+    min-height: 0;
+    overflow-y: scroll;
+    overflow-x: hidden;
+  }
+
+  .row {
+    width: 100%;
+    height: 52px;
+    padding: 0 34px 0 12px;
+    border-bottom: 1px solid #1a2228;
+    background: transparent;
+    color: inherit;
+    font-size: 14px;
+    text-align: left;
+  }
+
+  .row.selected {
+    background: #0d1216;
+    box-shadow: inset 0 0 0 1px #39454d;
+  }
+
+  .ptr {
+    color: var(--red-hi);
+    font-size: 11px;
+    visibility: hidden;
+  }
+
+  .pcell {
+    min-width: 0;
+    display: block;
+  }
+
+  .name {
+    height: 22px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    color: #a9b3ba;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .path {
+    display: block;
+    margin-top: 2px;
+    overflow: hidden;
+    color: #5f6b73;
+    font-size: 12px;
+    line-height: 1.25;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .cat {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: #76828a;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .cat .glyph {
+    color: #66727a;
+    font-size: 12.5px;
+  }
+
+  .status {
+    color: #76828a;
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .row.active {
+    background: #171011;
+    border-bottom-color: #2a1c1d;
+  }
+
+  .row.active.selected {
+    background: #171011;
+    box-shadow: inset 0 0 0 1px #5a3a3b;
+  }
+
+  .row.active .ptr {
+    visibility: visible;
+  }
+
+  .row.active .name {
+    color: #f3f4f0;
+  }
+
+  .row.active .path {
+    color: #a2acb3;
+  }
+
+  .row.active .cat {
+    color: #c9d1d6;
+  }
+
+  .row.active .cat .glyph {
+    color: var(--red-hi);
+  }
+
+  .row.active .status {
+    color: #f3f4f0;
+  }
+
+  .empty {
+    height: 52px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #76828a;
+    font-size: 13.5px;
+  }
+
+  .empty .glyph {
+    color: #66727a;
+  }
+</style>
