@@ -179,8 +179,5 @@
       {/each}
       <span><b>[Ctrl+Tab]</b>switch tab</span>
     </div>
-    <div class="tui-cmd-right">
-      <span class="glyph">{GLYPHS.windows}</span> ACMP / local data
-    </div>
   </div>
 </div>

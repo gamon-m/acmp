@@ -306,18 +306,6 @@ input:focus-visible {
   font-size: 12px;
 }
 
-.tui-cmd-right {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #65717a;
-}
-
-.tui-cmd-right .glyph {
-  color: #98a4ac;
-}
-
 /* Window */
 
 .tui-window {
