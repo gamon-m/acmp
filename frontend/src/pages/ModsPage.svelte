@@ -234,13 +234,6 @@
       <span>{filteredMods.length} {filteredMods.length === 1 ? "mod" : "mods"}</span>
     </div>
 
-    <div class="tui-prompt">
-      <div class="tui-prompt-text">
-        <b>&gt;</b>Every mod found in your mods folder. Active mods are linked
-        into Assetto Corsa.
-      </div>
-    </div>
-
     <div class="cols">
       <span></span>
       {@render colHeader("Mod", "name")}

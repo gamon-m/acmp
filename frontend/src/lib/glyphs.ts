@@ -21,4 +21,7 @@ export const GLYPHS = {
   close: "\uf00d",
   lock: "\uf023",
   check: "\u2713",
+  windowMin: "\uf2d1",
+  windowMax: "\uf2d0",
+  windowRestore: "\uf2d2",
 } as const;

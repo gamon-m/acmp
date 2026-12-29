@@ -309,6 +309,19 @@
         aria-label="Search profiles"
       />
     </div>
+    <div class="filter" aria-label="Filter by category">
+      {#each categories as category (category)}
+        <button
+          type="button"
+          class="tui-chip"
+          class:on={selectedCategory === category}
+          aria-pressed={selectedCategory === category}
+          onclick={() => (selectedCategory = category)}
+        >
+          {category}
+        </button>
+      {/each}
+    </div>
     <button
       type="button"
       class="tui-btn"
@@ -341,26 +354,6 @@
         {filteredProfiles.length}
         {filteredProfiles.length === 1 ? "profile" : "profiles"}
       </span>
-    </div>
-
-    <div class="tui-prompt">
-      <div class="tui-prompt-text">
-        <b>&gt;</b>Switch a set of mods on or off, then save. Assetto Corsa
-        picks up the change.
-      </div>
-      <div class="filter" aria-label="Filter by category">
-        {#each categories as category (category)}
-          <button
-            type="button"
-            class="tui-chip"
-            class:on={selectedCategory === category}
-            aria-pressed={selectedCategory === category}
-            onclick={() => (selectedCategory = category)}
-          >
-            {category}
-          </button>
-        {/each}
-      </div>
     </div>
 
     <div class="cols">

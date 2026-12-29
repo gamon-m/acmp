@@ -155,13 +155,6 @@
       <span>local</span>
     </div>
 
-    <div class="tui-prompt">
-      <div class="tui-prompt-text">
-        <b>&gt;</b>Point ACMP at your Assetto Corsa install and your mods
-        folder, then save.
-      </div>
-    </div>
-
     <div class="settings-scroll tui-scroll">
       <section class="section">
         <div class="section-head">

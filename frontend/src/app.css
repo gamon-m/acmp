@@ -118,9 +118,10 @@ input:focus-visible {
 }
 
 .tui-titlebar {
+  --wails-draggable: drag;
   flex: none;
   height: 26px;
-  padding: 0 16px;
+  padding: 0 0 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -130,16 +131,70 @@ input:focus-visible {
   font-weight: 700;
   letter-spacing: 0.01em;
   white-space: nowrap;
+  user-select: none;
+}
+
+.tui-titlebar-title {
+  display: inline-flex;
+  align-items: center;
 }
 
 .tui-titlebar .dim {
+  margin: 0 4px;
   color: #ffd9d2;
   font-weight: 400;
 }
 
 .tui-titlebar .glyph {
-  margin-right: 5px;
   font-weight: 400;
+}
+
+.tui-titlebar-title .glyph,
+.tui-titlebar-stat .glyph {
+  margin-right: 5px;
+}
+
+.tui-titlebar-right {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tui-titlebar-stat {
+  display: inline-flex;
+  align-items: center;
+}
+
+.tui-titlebar-controls {
+  --wails-draggable: no-drag;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.tui-titlebar-btn {
+  --wails-draggable: no-drag;
+  width: 36px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  color: #fff5ef;
+  font-size: 11.5px;
+  line-height: 1;
+}
+
+.tui-titlebar-btn:hover {
+  background: #b52119;
+}
+
+.tui-titlebar-btn.close:hover {
+  background: var(--red-deep);
+}
+
+.tui-titlebar-btn:focus-visible {
+  outline: 1px solid #fff5ef;
+  outline-offset: -2px;
 }
 
 .tui-actionbar {
@@ -303,32 +358,6 @@ input:focus-visible {
   font-weight: 400;
 }
 
-.tui-prompt {
-  flex: none;
-  min-height: 34px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid #1e272e;
-  color: #aab4bb;
-  font-size: 13px;
-}
-
-.tui-prompt-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tui-prompt-text b {
-  margin-right: 4px;
-  color: var(--red-hi);
-  font-weight: 700;
-}
-
 /* Controls */
 
 .tui-btn {
@@ -401,8 +430,6 @@ input:focus-visible {
 
 .tui-discard {
   color: #a8b2b9;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 
 .tui-discard:hover:not(:disabled) {
