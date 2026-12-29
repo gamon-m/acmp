@@ -149,7 +149,12 @@ input:focus-visible {
   font-weight: 400;
 }
 
-.tui-titlebar-title .glyph,
+.tui-titlebar-title .tui-titlebar-mark {
+  flex: none;
+  display: block;
+  margin-right: 6px;
+}
+
 .tui-titlebar-stat .glyph {
   margin-right: 5px;
 }

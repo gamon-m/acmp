@@ -104,7 +104,44 @@
     ondblclick={handleTitlebarDoubleClick}
   >
     <span class="tui-titlebar-title">
-      <span class="glyph">{GLYPHS.terminal}</span>
+      <svg
+        class="tui-titlebar-mark"
+        viewBox="0 0 128 128"
+        width="17"
+        height="17"
+        aria-hidden="true"
+      >
+        <rect width="128" height="128" fill="#07090B" />
+        <rect
+          x="2"
+          y="2"
+          width="124"
+          height="124"
+          fill="none"
+          stroke="#2B353C"
+          stroke-width="2"
+        />
+        <rect
+          x="26"
+          y="32"
+          width="76"
+          height="28"
+          fill="#D62B22"
+          stroke="#F1685E"
+          stroke-width="2"
+        />
+        <rect x="80" y="38" width="16" height="16" fill="#FFF5EE" />
+        <rect
+          x="26"
+          y="68"
+          width="76"
+          height="28"
+          fill="#0A0E11"
+          stroke="#3B464E"
+          stroke-width="2"
+        />
+        <rect x="32" y="74" width="16" height="16" fill="#66727B" />
+      </svg>
       ACMP <span class="dim">::</span> Assetto Corsa mod profiles
     </span>
     <div class="tui-titlebar-right">
